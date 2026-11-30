@@ -206,7 +206,8 @@ def build_cards(doc, source, spec):
     sheets = doc.Sheets
     src = sheets.getByName(source)
     r0, r1, c0, c1 = spec["first_row"], spec["last_row"], spec["first_col"], spec["last_col"]
-    cols = [c for c in range(c0, c1 + 1) if src.Columns.getByIndex(c - 1).IsVisible]
+    cols = spec.get("visible_cols") or [c for c in range(c0, c1 + 1) if src.Columns.getByIndex(c - 1).IsVisible]
+    hidden = set(spec.get("hidden_rows") or [])
     def text(c, r):
         return src.getCellByPosition(c - 1, r - 1).getString()
     hr = spec.get("header_row")
@@ -215,7 +216,7 @@ def build_cards(doc, source, spec):
     records = []
     for i, row in enumerate(data):
         r = r0 + i
-        if not src.Rows.getByIndex(r - 1).IsVisible:
+        if r in hidden:
             continue
         vals = []
         for c in cols:
@@ -242,9 +243,10 @@ def build_cards(doc, source, spec):
     field = sh.getCellRangeByPosition(0, 0, 0, len(rows) - 1)
     field.CharWeight = 150.0
     field.CharWeightComplex = 150.0
-    for b in bold:
-        t = sh.getCellRangeByPosition(0, b, 1, b)
-        t.CellBackColor = 0xDDEBF7
+    if bold:   # all card titles in one call
+        titles = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+        titles.addRangeAddresses(tuple(sh.getCellRangeByPosition(0, b, 1, b).getRangeAddress() for b in bold), False)
+        titles.CellBackColor = 0xDDEBF7
     if spec.get("rtl"):
         sh.TableLayout = 1
     rng.Rows.OptimalHeight = True
@@ -300,16 +302,20 @@ def collect_texts(sheet, max_cells):
     areas = list(sheet.getPrintAreas() or [])
     total = sum((a.EndRow - a.StartRow + 1) * (a.EndColumn - a.StartColumn + 1) for a in addrs)
     stride = max(1, int(math.ceil(total / float(max_cells)))) if max_cells else 1
+    # one getDataArray per area (the worker talks to LibreOffice through a pipe, so per-cell
+    # calls are slow): strings are displayed as stored; only numbers/dates need getString()
     texts, k = [], 0
     for a in addrs:
         cols = a.EndColumn - a.StartColumn + 1
         size = (a.EndRow - a.StartRow + 1) * cols
+        data = sheet.getCellRangeByPosition(a.StartColumn, a.StartRow, a.EndColumn, a.EndRow).getDataArray()
         start = (-k) % stride
         for i in range(start, size, stride):
             r, c = a.StartRow + i // cols, a.StartColumn + i % cols
             if not in_areas(c, r, areas):
                 continue
-            s = sheet.getCellByPosition(c, r).getString()
+            v = data[i // cols][i % cols]
+            s = v if isinstance(v, str) else sheet.getCellByPosition(c, r).getString()
             if s.strip():
                 texts.append([col_letter(c + 1) + str(r + 1), s])
         k += size

@@ -317,6 +317,9 @@ def plan_cards(si: SheetInfo, opts: JobOptions) -> SheetPlan:
         "first_col": rect.min_col, "last_col": rect.max_col,
         "key_col": si.key_col_guess if si.key_confidence >= 0.6 else None,
         "row_label": t("row"), "widths": CARD_WIDTHS, "chunk": CARD_CHUNK, "rtl": si.right_to_left,
+        # known from inspection: the engine need not ask the sheet row by row
+        "visible_cols": [c for c in si.visible_cols if rect.min_col <= c <= rect.max_col] or None,
+        "hidden_rows": [r for r in si.hidden_row_numbers if first <= r <= rect.max_row],
     }
     # estimate: one line per non-empty field (+ wrapped lines), a title and a spacer per record
     records = max(1, len(si.row_heights_pt) - (1 if header else 0))

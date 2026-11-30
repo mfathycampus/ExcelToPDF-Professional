@@ -215,19 +215,33 @@ def unique_name(wb, name):
 def build_cards(wb, source, spec):
     src = wb.Sheets(source)
     r0, r1, c0, c1 = spec["first_row"], spec["last_row"], spec["first_col"], spec["last_col"]
-    cols = [c for c in range(c0, c1 + 1) if not src.Columns(c).Hidden]
-    # working copy only: wide columns so .Text never returns "####" for numbers
-    for c in cols:
-        src.Columns(c).ColumnWidth = 100
+    cols = spec.get("visible_cols") or [c for c in range(c0, c1 + 1) if not src.Columns(c).Hidden]
+    hidden = set(spec.get("hidden_rows") or [])
     hr = spec.get("header_row")
-    headers = [(str(src.Cells(hr, c).Text) if hr else "") or col_letter(c) for c in cols]
+    head = src.Range(src.Cells(hr, c0), src.Cells(hr, c1)).Value2 if hr else None
+    head = head[0] if isinstance(head, tuple) else (head,)
+    headers = [(str(head[c - c0]) if hr and head[c - c0] is not None else "") or col_letter(c) for c in cols]
     data = src.Range(src.Cells(r0, c0), src.Cells(r1, c1)).Value2
     if not isinstance(data, tuple):
         data = ((data,),)
+    # numbers/dates as displayed: one TEXT(column, format) evaluation per column, not per cell
+    shown = {}
+    for c in cols:
+        if not any(row[c - c0] is not None and not isinstance(row[c - c0], str) for row in data):
+            continue
+        addr = "%s%d:%s%d" % (col_letter(c), r0, col_letter(c), r1)
+        try:
+            fmt = src.Range(addr).NumberFormatLocal
+            res = _flat(src.Evaluate('=TEXT(%s,"%s")' % (addr, str(fmt).replace('"', '""')))) \
+                if isinstance(fmt, str) else None
+        except Exception:
+            res = None
+        if res is not None and len(res) == r1 - r0 + 1 and all(isinstance(x, str) for x in res):
+            shown[c] = res
     records = []
     for i, row in enumerate(data):
         r = r0 + i
-        if src.Rows(r).Hidden:
+        if r in hidden:
             continue
         vals = []
         for c in cols:
@@ -236,7 +250,9 @@ def build_cards(wb, source, spec):
                 vals.append("")
             elif isinstance(v, str):
                 vals.append(v)
-            else:  # number/date: the displayed (formatted) text
+            elif c in shown:
+                vals.append(shown[c][i])
+            else:  # mixed formats in the column: ask the cell (rare)
                 vals.append(str(src.Cells(r, c).Text))
         if any(x.strip() for x in vals):
             records.append((r, vals))
@@ -253,8 +269,14 @@ def build_cards(wb, source, spec):
     rng.VerticalAlignment = -4160
     rng.Font.Size = 10
     ws.Range(ws.Cells(1, 1), ws.Cells(len(rows), 1)).Font.Bold = True
-    for b in bold:
-        ws.Range(ws.Cells(b + 1, 1), ws.Cells(b + 1, 2)).Interior.Color = 0xF7EBDD  # BGR
+    # card titles: shade many rows per COM call (a Range address is limited to 255 characters)
+    batch = []
+    for b in bold + [None]:
+        if b is not None:
+            batch.append("A%d:B%d" % (b + 1, b + 1))
+        if batch and (b is None or len(",".join(batch)) > 200):
+            ws.Range(",".join(batch)).Interior.Color = 0xF7EBDD  # BGR
+            batch = []
     if spec.get("rtl"):
         ws.DisplayRightToLeft = True
     rng.Rows.AutoFit()

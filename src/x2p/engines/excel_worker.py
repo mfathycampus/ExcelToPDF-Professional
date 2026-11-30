@@ -93,15 +93,36 @@ XL_CONSTANTS, XL_FORMULAS, XL_VISIBLE = 2, -4123, 12
 MM_TO_PT = 72 / 25.4
 
 
+def write_markers(ws, endnotes):
+    """Appendix markers, one COM call per contiguous run of a column (not per cell)."""
+    import re
+    by_col = {}
+    for addr, marker in endnotes:
+        m = re.match(r"([A-Z]+)(\d+)$", addr)
+        if m:
+            by_col.setdefault(m.group(1), {})[int(m.group(2))] = marker
+    for letter, cells in by_col.items():
+        for a, b in _runs(cells):
+            ws.Range("%s%d:%s%d" % (letter, a, letter, b)).Value = tuple((cells[r],) for r in range(a, b + 1))
+
+
 def apply_plan(xl, ws, plan):
     if plan.get("keep_original"):
         return
     for letter, chars in (plan.get("col_widths") or {}).items():
         ws.Columns(letter).ColumnWidth = min(255.0, float(chars))
-    for addr, marker in plan.get("endnotes") or []:
-        ws.Range(addr).Value = marker
+    write_markers(ws, plan.get("endnotes") or [])
     for rng in plan.get("wrap_ranges") or []:
         ws.Range(rng).WrapText = True
+    hs = plan.get("header_style")
+    if hs:
+        rng = ws.Range(hs["range"])
+        rng.WrapText = True
+        rng.HorizontalAlignment = -4108      # xlCenter
+        rng.VerticalAlignment = -4108
+        if hs.get("format"):
+            rng.Font.Bold = True
+            rng.Interior.Color = 217 + 225 * 256 + 242 * 65536   # RGB(217, 225, 242)
     for block in plan.get("autofit_rows") or []:
         ws.Range(block).Rows.AutoFit()
     ps = ws.PageSetup
@@ -263,7 +284,30 @@ def create_appendix(wb, name, spec):
     return ws
 
 
+def _runs(rows):
+    """Sorted row numbers -> contiguous (first, last) runs."""
+    out = []
+    for r in sorted(rows):
+        if out and r == out[-1][1] + 1:
+            out[-1][1] = r
+        else:
+            out.append([r, r])
+    return out
+
+
+def _flat(values):
+    if not isinstance(values, tuple):
+        return [values]
+    return [row[0] if isinstance(row, tuple) else row for row in values]
+
+
 def collect_texts(ws, max_cells, max_slow=1500):
+    """Displayed text of every visible non-empty cell, plus the cells showing ###.
+
+    COM calls are expensive (about 0.1 s each on some machines), so nothing is read cell by
+    cell: strings come from one bulk Value2 read per area; numbers, dates and errors from one
+    TEXT(range, number format) evaluation per contiguous run of a column; ### is checked with a
+    single .Text call on the longest value of each run (if it fits, the shorter ones fit)."""
     try:
         rng = ws.Range(ws.PageSetup.PrintArea) if ws.PageSetup.PrintArea else ws.UsedRange
     except Exception:
@@ -276,9 +320,7 @@ def collect_texts(ws, max_cells, max_slow=1500):
             parts.append(sc)
         except Exception:
             continue  # "No cells were found"
-    # One bulk Value2 read per area (fast). Strings display as stored; only non-string
-    # cells need the per-cell `.Text` call (slow COM round trip), which is budgeted.
-    texts, numeric = [], []
+    texts, numeric = [], {}
     for p in parts:
         for area in p.Areas:
             r0, c0 = area.Row, area.Column
@@ -293,23 +335,49 @@ def collect_texts(ws, max_cells, max_slow=1500):
                         if v.strip():
                             texts.append([col_letter(c0 + j) + str(r0 + i), v])
                     else:
-                        numeric.append((r0 + i, c0 + j))
-    budget = max(1, min(max_slow, max_cells or max_slow))  # each .Text is a COM round trip
-    stride = max(1, int(math.ceil(len(numeric) / float(budget))))
-    sampled = stride > 1
+                        numeric.setdefault(c0 + j, []).append(r0 + i)
+    sampled = False
     if max_cells and len(texts) > max_cells:
         s2 = int(math.ceil(len(texts) / float(max_cells)))
         texts, sampled = texts[::s2], True
-    hashes = []
-    for r, c in numeric[::stride]:
-        t = ws.Cells(r, c).Text
-        if not t or not str(t).strip():
-            continue
-        addr = col_letter(c) + str(r)
-        if set(str(t).strip()) == {"#"}:   # a number/date wider than its column
-            hashes.append(addr)
-            continue
-        texts.append([addr, str(t)])
+    hashes, slow_left = [], max_slow
+    for c, rows in numeric.items():
+        letter = col_letter(c)
+        for a, b in _runs(rows):
+            addr = "%s%d:%s%d" % (letter, a, letter, b)
+            shown = None
+            try:
+                fmt = ws.Range(addr).NumberFormatLocal
+                if isinstance(fmt, str):
+                    res = _flat(ws.Evaluate('=TEXT(%s,"%s")' % (addr, fmt.replace('"', '""'))))
+                    if len(res) == b - a + 1 and all(isinstance(x, str) for x in res):
+                        shown = res
+            except Exception:
+                shown = None
+            if shown is None:   # mixed formats in the run: per-cell reads, budgeted
+                shown = []
+                for r in range(a, b + 1):
+                    if slow_left <= 0:
+                        sampled = True
+                        shown.append("")
+                        continue
+                    slow_left -= 1
+                    shown.append(str(ws.Cells(r, c).Text or ""))
+            # ### check: the widest value of the run, as the sheet really displays it
+            longest = max(range(len(shown)), key=lambda k: len(shown[k]))
+            real = str(ws.Cells(a + longest, c).Text or "")
+            if real.strip() and set(real.strip()) == {"#"}:
+                for k, t in enumerate(shown):       # every value at least that long is hidden
+                    if len(t) >= len(shown[longest]) - 1:
+                        hashes.append(letter + str(a + k))
+                    elif t.strip():
+                        texts.append([letter + str(a + k), t])
+                continue
+            if real.strip() and real.strip() != shown[longest].strip():
+                shown[longest] = real               # e.g. General shortened to the column width
+            for k, t in enumerate(shown):
+                if t.strip():
+                    texts.append([letter + str(a + k), t])
     return texts, sampled, hashes
 
 

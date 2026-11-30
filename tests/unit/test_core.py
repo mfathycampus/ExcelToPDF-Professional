@@ -217,7 +217,7 @@ def test_card_mode_plan(fixtures):
     import copy
     wider = copy.deepcopy(si)
     wider.col_widths_pt = [w * 3 for w in si.col_widths_pt]
-    auto = plan_sheet(wider, JobOptions())
+    auto = plan_sheet(wider, JobOptions(widen_columns=False))   # widths exactly as authored
     assert auto.expected_pages_across >= 4 and "cards_suggested" in auto.notes
     plan = plan_sheet(si, JobOptions(mode=LayoutMode.CARDS))
     c = plan.cards
@@ -312,3 +312,50 @@ def test_template_overrides_and_row_numbers(tmp_path):
     assert not off.print_headings
     keyed = plan_sheet(si, JobOptions(templates={"wide": {"title_cols": "A:A", "title_rows": "1:1"}}))
     assert keyed.title_cols == "A:A" and keyed.title_rows == "1:1" and not keyed.print_headings
+
+
+def _report_like(tmp_path):
+    """Columns sized to long headers over 1-3 digit values (Excel autofit on the header row)."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "report"
+    ws.append(["Place Name", "Percentage", "Title", "Max Users", "Number of Used Offers", "Number of Activated Offers"])
+    for i in range(300):
+        ws.append(["المكان " + str(i % 7), 100, "عنوان العرض رقم " + str(i), 300, i % 9, i % 40])
+    for col, w in zip("ABCDEF", (13, 12.3, 28.4, 11.8, 30, 40)):   # too wide for A4 at 8 pt
+        ws.column_dimensions[col].width = w
+    p = tmp_path / "report.xlsx"
+    wb.save(p)
+    return p
+
+
+def test_compact_columns_keep_the_table_one_page_wide(tmp_path):
+    si = inspect_workbook(_report_like(tmp_path)).sheets[0]
+    assert not si.header_styled
+    plan = plan_sheet(si, JobOptions())
+    assert plan.expected_pages_across == 1 and plan.estimated_min_font_pt >= 9.0
+    assert "columns_resized" in plan.notes and plan.col_widths_pt["F"] < 100   # 26-char column shrinks
+    assert plan.header_style == {"range": "A1:F1", "format": True} and "header_styled" in plan.notes
+    assert plan.center_horizontally and "1:1" in plan.autofit_rows
+    # the original widths need landscape and more pages for the same font
+    plain = plan_sheet(si, JobOptions(widen_columns=False))
+    assert plan.orientation == "portrait" and plan.expected_pages < plain.expected_pages
+
+
+def test_fit_pages_to_paper_and_page_numbers(tmp_path):
+    import pymupdf
+    from x2p.pipeline import fit_pages_to_paper, number_pages
+    src = tmp_path / "letter.pdf"
+    with pymupdf.open() as d:
+        for i in range(3):
+            d.new_page(width=612, height=792).insert_text((72, 100), f"row {i} value", fontsize=10)
+        d.save(src)
+    out, pct = fit_pages_to_paper(src, "A4")
+    with pymupdf.open(out) as d:
+        assert [(round(p.rect.width), round(p.rect.height)) for p in d] == [(595, 842)] * 3
+        assert "row 1 value" in d[1].get_text() and pct == 3
+        sizes = {round(s["size"], 1) for b in d[0].get_text("dict")["blocks"] for l in b["lines"] for s in l["spans"]}
+        assert sizes == {9.7}                      # the measured font shrinks with the page
+        number_pages(d)
+        assert "2 / 3" in d[1].get_text()

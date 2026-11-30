@@ -60,14 +60,74 @@ class LibreOfficeEngine(Engine):
     def __init__(self) -> None:
         self.soffice = find_soffice()
         self.python = find_lo_python(self.soffice) if self.soffice else None
+        self._profile: Path | None = None
 
     def is_available(self) -> bool:
         return bool(self.soffice and self.python and WORKER.is_file())
 
     def prepare_job(self, job: dict[str, Any], workdir: Path) -> dict[str, Any]:
         job["soffice"] = str(self.soffice)
-        job["profile_dir"] = str(workdir / "lo_profile")   # isolated, per job
+        job["profile_dir"] = str(self._profile or workdir / "lo_profile")
         return job
+
+    def run(self, job, workdir, **kw):
+        """A fresh LibreOffice profile costs ~30 s to create, so profiles are cached and reused
+        (never the user's own profile; the worker rewrites the safety settings every run).
+        A slot is locked for the job: concurrent jobs take another slot or a per-job profile."""
+        slot = _ProfileSlot.acquire()
+        self._profile = slot.path if slot else None
+        try:
+            return super().run(job, workdir, **kw)
+        finally:
+            self._profile = None
+            if slot:
+                slot.release()
 
     def _command(self, job_path: Path, result_path: Path) -> list[str]:
         return [str(self.python), str(WORKER), str(job_path), str(result_path)]
+
+
+class _ProfileSlot:
+    SLOTS = 3
+
+    def __init__(self, path: Path, handle):
+        self.path, self._h = path, handle
+
+    @classmethod
+    def acquire(cls) -> "_ProfileSlot | None":
+        import tempfile
+        base = Path(tempfile.gettempdir()) / "x2p-lo-profiles"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None
+        for i in range(cls.SLOTS):
+            lock = base / f"slot{i}.lock"
+            try:
+                h = open(lock, "a+b")
+            except OSError:
+                continue
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    h.seek(0)
+                    msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)
+                else:  # pragma: no cover
+                    import fcntl
+                    fcntl.flock(h.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                h.close()
+                continue
+            return cls(base / f"slot{i}", h)   # the OS drops the lock if this process dies
+        return None
+
+    def release(self) -> None:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self._h.seek(0)
+                msvcrt.locking(self._h.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            self._h.close()

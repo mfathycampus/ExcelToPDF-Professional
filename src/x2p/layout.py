@@ -92,27 +92,53 @@ APPENDIX_CHARS_PER_PAGE = 2600
 TEXT_SLACK = 1.08   # engines differ in glyph widths (LibreOffice substitutes fonts): leave room
 
 
-def column_widths_for(si: SheetInfo, cap_pt: float) -> dict[int, float]:
-    """New widths (points) per column; only columns that grow are listed."""
+HEADER_SLACK = 1.15  # header words may be printed bold
+FONT_SAFETY = 1.05   # plan fonts 5 % above the minimum: engines render slightly smaller
+READABLE_PT = 10.0   # comfortable reading size; smaller fonts must save pages to win
+MIN_COL_PT = 26.0
+COMPACT_GAIN = 0.85  # shrink a column only when it saves at least 15 %
+
+
+def _column_needs(si: SheetInfo) -> tuple[dict[int, float], dict[int, float]]:
+    """Per column: width the data needs on one line, and width the header's longest word needs."""
+    header = si.header_row_guess if si.header_confidence >= 0.6 else None
+    data: dict[int, float] = dict(si.value_need_pt)
+    head: dict[int, float] = {}
+    for r, c, em, fsz, token in si.text_cells:
+        if r == header:
+            head[c] = max(head.get(c, 0.0), text_width_pt(token, fsz) * HEADER_SLACK + CELL_PAD_PT)
+        else:
+            data[c] = max(data.get(c, 0.0), text_width_pt(em, fsz) * TEXT_SLACK + CELL_PAD_PT)
+    return data, head
+
+
+def column_widths_for(si: SheetInfo, cap_pt: float, compact: bool = False) -> dict[int, float]:
+    """New widths (points) per column; only changed columns are listed.
+
+    Numbers/dates always get what they need (### is data loss). Text grows up to cap_pt.
+    compact: columns much wider than their data (typically sized to a long header such as
+    "Number of Activated Offers" over 1-2 digit values) shrink to the data and the header wraps.
+    Columns with formulas (unknown result width) or merged cells never shrink."""
     current = dict(zip(si.visible_cols, si.col_widths_pt))
+    data, head = _column_needs(si)
     new: dict[int, float] = {}
-    for c, need in si.value_need_pt.items():
-        if c in current and need > current[c] + 0.5:
-            new[c] = math.ceil(need)
-    if cap_pt > 0:
-        header = si.header_row_guess if si.header_confidence >= 0.6 else None
-        need_text: dict[int, float] = {}
-        for r, c, em, fsz, token in si.text_cells:
-            if c not in current:
-                continue
-            # header: its longest word must fit (the header itself may wrap)
-            w = text_width_pt(token if r == header else em, fsz) * TEXT_SLACK + CELL_PAD_PT
-            if w > need_text.get(c, 0.0):
-                need_text[c] = w
-        for c, w in need_text.items():
-            base = max(current[c], new.get(c, 0.0))
-            if w > base + 0.5:
-                new[c] = float(math.ceil(max(base, min(w, cap_pt))))
+    for c in si.visible_cols:
+        cur = current[c]
+        d = data.get(c, 0.0)
+        h = head.get(c, 0.0)
+        val = si.value_need_pt.get(c, 0.0)
+        target = cur
+        if val > cur + 0.5:
+            target = val                                   # never ###
+        if cap_pt > 0 and max(d, h) > target + 0.5:
+            target = max(target, min(max(d, h), max(cap_pt, val)))
+        if (compact and cap_pt > 0 and c not in si.formula_cols and c not in si.merged_cols
+                and (d or h)):
+            fit = max(val, min(d, cap_pt), h, MIN_COL_PT)
+            if fit < cur * COMPACT_GAIN:
+                target = fit
+        if abs(target - cur) > 0.5:
+            new[c] = float(math.ceil(target))
     return new
 
 
@@ -151,17 +177,25 @@ def plan_sheet(si: SheetInfo, opts: JobOptions) -> SheetPlan:
         caps = WIDTH_CAPS_PT
     else:
         caps = (0.0,)                       # fit modes: only numbers/dates grow (no ###)
+    can_compact = (mode in (LayoutMode.AUTO, LayoutMode.MANUAL) and not (si.images or si.charts or si.shapes)
+                   and si.header_row_guess is not None and si.header_confidence >= 0.6)
+    variants = [(cap, False) for cap in caps]
+    if can_compact and caps != (None,):
+        variants += [(cap, True) for cap in caps if cap]
     best = None
-    for cap in caps:
-        s2 = si if cap is None else with_widths(si, column_widths_for(si, cap))
+    for cap, compact in variants:
+        s2 = si if cap is None else with_widths(si, column_widths_for(si, cap, compact))
         plan = _plan_with_wrapping(s2, opts)
         if plan.mode == LayoutMode.CARDS or plan.keep_original:
             return plan
-        score = (math.ceil(plan.expected_pages + _appendix_pages(s2, plan)), len(plan.long_cells),
-                 plan.expected_pages_across, plan.wrapped_cells)
+        font = plan.estimated_min_font_pt or READABLE_PT
+        # pages weighted by readability: below a comfortable size each point costs 25 %
+        cost = (plan.expected_pages + _appendix_pages(s2, plan)) * (1 + 0.25 * max(0.0, READABLE_PT - font))
+        score = (round(cost, 1), len(plan.long_cells), plan.expected_pages_across, -round(font, 1),
+                 plan.wrapped_cells)
         if best is None or score < best[0]:
-            best = (score, plan, s2)
-    _score, plan, s2 = best
+            best = (score, plan, s2, compact)
+    _score, plan, s2, compact = best
     rect = si.layout_rect or si.content
     if (not si.has_borders and si.kind == "worksheet" and rect is not None
             and len(si.col_widths_pt) >= 2 and len(si.row_heights_pt) >= 3 and opts.gridlines):
@@ -173,13 +207,35 @@ def plan_sheet(si: SheetInfo, opts: JobOptions) -> SheetPlan:
             letter = col_letter(c)
             plan.col_widths[letter] = pt_to_col_chars(pt, si.wb_font_pt)
             plan.col_widths_pt[letter] = pt
-        plan.notes.insert(0, "columns_widened")
+        current = dict(zip(si.visible_cols, si.col_widths_pt))
+        narrowed = any(pt < current.get(c, pt) for c, pt in s2.widened_cols.items())
+        plan.notes.insert(0, "columns_resized" if narrowed else "columns_widened")
+    _finish_table(si, plan, opts, compact)
     if plan.expected_pages_across >= CARDS_SUGGEST_ACROSS and plan.mode == LayoutMode.AUTO:
         plan.notes.append("cards_suggested")
     if manual:
         _apply_manual_extras(si, plan, manual)
     _apply_template(si, plan, opts)
     return plan
+
+
+def _finish_table(si: SheetInfo, plan: SheetPlan, opts: JobOptions, compact: bool) -> None:
+    """Presentation of a plain data table: a header row people can find (bold, shaded, centred;
+    wrapped when columns were compacted) and the table centred on the page when narrower."""
+    if plan.keep_original or plan.mode in (LayoutMode.CARDS, LayoutMode.ONE_PAGE):
+        return
+    rect = si.layout_rect or si.content
+    header = si.header_row_guess if si.header_confidence >= 0.7 else None
+    fmt = opts.style_header and not si.header_styled
+    if rect is not None and header and (compact or fmt):
+        plan.header_style = {"range": f"{col_letter(rect.min_col)}{header}:{col_letter(rect.max_col)}{header}",
+                             "format": fmt}
+        if fmt:
+            plan.notes.append("header_styled")
+        if f"{header}:{header}" not in plan.autofit_rows:
+            plan.autofit_rows = plan.autofit_rows + [f"{header}:{header}"]
+    if plan.expected_pages_across <= 1:
+        plan.center_horizontally = True
 
 
 def _apply_manual_extras(si: SheetInfo, plan: SheetPlan, manual: dict) -> None:
@@ -357,7 +413,7 @@ def _plan_sheet(si: SheetInfo, opts: JobOptions) -> SheetPlan:
     mode = opts.per_sheet_mode.get(si.name, opts.mode)
     plan = SheetPlan(sheet=si.name, mode=mode, paper=opts.paper)
     ps = si.page_setup
-    min_scale = min_scale_for(si, opts.min_font_pt)
+    min_scale = min(1.0, min_scale_for(si, opts.min_font_pt) * FONT_SAFETY)
     smallest = si.min_font_pt_source or si.base_font_pt
 
     if si.kind == "chartsheet" or not si.col_widths_pt:

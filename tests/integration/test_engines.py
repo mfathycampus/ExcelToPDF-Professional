@@ -160,3 +160,26 @@ def test_wide_sheet_without_key_gets_row_numbers_and_over_order(engine, tmp_path
         first, second = doc[0].get_text(), doc[1].get_text()
     # across, then down: page 2 holds other columns of the same first rows
     assert "v1-2 text" in first and "v1-2 text" not in second and "v1-" in second
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_report_with_long_headers_stays_one_page_wide(engine, tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
+    from test_core import _report_like
+    src = _report_like(tmp_path)
+    out = tmp_path / "report.pdf"
+    rep = Converter().convert(src, out, JobOptions(engine=engine))
+    assert rep.status is not FinalStatus.FAILED, [i.to_dict() for i in rep.issues]
+    codes = {i.code for i in rep.issues}
+    assert {"columns_resized", "header_styled"} <= codes and "horizontal_split" not in codes
+    assert rep.min_font_pt >= 9.0
+    with pymupdf.open(out) as doc:
+        assert all(round(p.rect.width) == 595 for p in doc)          # A4 portrait
+        first = doc[0].get_text()
+        assert "Activated" in first and "Number of" in first          # every column on page 1
+        bold = [s for b in doc[0].get_text("dict")["blocks"] for l in b.get("lines", [])
+                for s in l["spans"] if "Percentage" in s["text"]]
+        assert bold and bold[0]["flags"] & 16                         # header printed bold
+        assert f"1 / {doc.page_count}" in first                       # page numbers

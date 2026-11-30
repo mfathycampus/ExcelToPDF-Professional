@@ -212,6 +212,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
             continue
         grid: dict[tuple[int, int], object] = {}
         bold_rows: set[int] = set()
+        styled_rows: set[int] = set()   # rows with bold, fill or a bottom border (formatted headers)
         rect: CellRect | None = None
         sizes: Counter = Counter()
         text_cells: list[tuple[int, int, int, float, int]] = []  # r, c, chars, font pt, longest token
@@ -232,6 +233,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
                 value_cells.append((r, c, display_chars(v, cell.number_format), fsz))
             if cell.data_type == "f":
                 si.formula_cells += 1
+                si.formula_cols.add(c)
             else:
                 si.value_cells += 1
             if cell.comment is not None:
@@ -244,6 +246,11 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
                     si.has_borders = True
                 if cell.font is not None and cell.font.b:
                     bold_rows.add(r)
+                fill = cell.fill
+                if (cell.font is not None and cell.font.b) or (
+                        fill is not None and fill.fill_type not in (None, "none")) or (
+                        b is not None and getattr(b.bottom, "style", None)):
+                    styled_rows.add(r)
             rect = CellRect(r, c, r, c).union(rect)
         dstat = drawings.get(ws.title, {})
         si.images, si.charts, si.shapes = dstat.get("images", 0), dstat.get("charts", 0), dstat.get("shapes", 0)
@@ -327,6 +334,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
                 if (mr.max_row - mr.min_row + 1) * (mr.max_col - mr.min_col + 1) <= 100_000:
                     merged.update((rr, cc) for rr in range(mr.min_row, mr.max_row + 1)
                                   for cc in range(mr.min_col, mr.max_col + 1))
+                si.merged_cols.update(range(mr.min_col, mr.max_col + 1))
             si.wb_font_pt = base_font
             si.visible_cols = [c for c in range(lrect.min_col, lrect.max_col + 1) if c not in col_hidden]
 
@@ -351,6 +359,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
         if rect:
             (si.header_row_guess, si.header_confidence,
              si.key_col_guess, si.key_confidence) = _guess_header_and_key(grid, rect, bold_rows)
+            si.header_styled = si.header_row_guess in styled_rows if si.header_row_guess else True
         if si.long_texts:  # context for the appendix: column captions and record keys
             hr = si.header_row_guess or (rect.min_row if rect else 1)
             for c in {c for _, c in si.long_texts}:

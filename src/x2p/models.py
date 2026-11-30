@@ -112,6 +112,9 @@ class SheetInfo:
     visible_cols: list[int] = field(default_factory=list)       # column numbers behind col_widths_pt
     frozen_rows: str | None = None                               # "1:2" from the sheet's frozen panes
     frozen_cols: str | None = None                               # "A:B"
+    formula_cols: set[int] = field(default_factory=set)          # columns holding formulas (width unknown)
+    merged_cols: set[int] = field(default_factory=set)           # columns touched by merged ranges
+    header_styled: bool = True                                   # header row already bold/filled/underlined
     has_borders: bool = False                                    # any cell border in the first rows
     wb_font_pt: float = 11.0                                     # workbook default font (column width unit)
     text_cells: list[tuple[int, int, int, float, int]] = field(default_factory=list)  # unwrapped text: r, c, width em, pt, longest word em
@@ -151,7 +154,8 @@ class WorkbookInfo:
         d["issues"] = [i.to_dict() for i in self.issues]
         for s in d["sheets"]:  # keep reports small
             for k in ("col_widths_pt", "row_heights_pt", "hidden_row_numbers", "overflow", "long_texts",
-                      "header_texts", "key_texts", "text_cells", "value_need_pt", "visible_cols", "widened_cols"):
+                      "header_texts", "key_texts", "text_cells", "value_need_pt", "visible_cols", "widened_cols",
+                      "formula_cols", "merged_cols"):
                 s.pop(k, None)
         return d
 
@@ -182,6 +186,7 @@ class SheetPlan:
     row_breaks: list[int] = field(default_factory=list)  # manual page break before these rows
     page_order: str = "down"             # "over": across then down (parts of the same rows are consecutive)
     print_headings: bool = False         # print row numbers / column letters (no repeated key column)
+    header_style: dict | None = None     # {"range": "A1:F1"}: bold + shading + centred + wrapped (unformatted headers)
     cards: dict | None = None            # card-per-record build instructions (LayoutMode.CARDS)
     expected_pages_across: int = 1
     expected_pages: int = 1
@@ -211,6 +216,8 @@ class JobOptions:
     allow_failed_output: bool = False    # deliver even if verification failed (explicit)
     wrap_overflow: bool = True           # wrap text that would be clipped (working copy only, reported)
     templates: dict[str, dict] = field(default_factory=dict)  # sheet -> {title_rows, title_cols, page_order, row_numbers}
+    page_numbers: bool = True            # "n / N" in the bottom margin of the merged PDF
+    style_header: bool = True            # bold + shade unformatted header rows (working copy)
     gridlines: bool = True               # print gridlines for borderless tables (auto/manual)
     widen_columns: bool = True          # widen too-narrow columns on the working copy (auto/manual)
     long_text: str = "appendix"          # appendix | wrap : text too long to wrap legibly in its cell

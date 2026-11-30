@@ -107,6 +107,16 @@ def apply_plan(doc, sheet, idx, plan):
         sheet.getCellRangeByName(addr).setString(marker)
     for rng in plan.get("wrap_ranges") or []:
         sheet.getCellRangeByName(rng).IsTextWrapped = True
+    hs = plan.get("header_style")
+    if hs:
+        rng = sheet.getCellRangeByName(hs["range"])
+        rng.IsTextWrapped = True
+        rng.HoriJustify = uno.Enum("com.sun.star.table.CellHoriJustify", "CENTER")
+        rng.VertJustify = 2                  # CellVertJustify2.CENTER
+        if hs.get("format"):
+            rng.CharWeight = 150.0           # FontWeight.BOLD
+            rng.CharWeightComplex = 150.0    # Arabic text uses the complex-script font
+            rng.CellBackColor = 0xD9E1F2
     for block in plan.get("autofit_rows") or []:
         a, b = block.split(":")
         sheet.getCellRangeByName("A%s:A%s" % (a, b)).Rows.OptimalHeight = True
@@ -316,12 +326,19 @@ def export_pdf(doc, out_path):
                                    (pv("FilterName", "calc_pdf_Export"), pv("FilterData", fd))))
 
 
+def stage(name, t0):
+    sys.stderr.write("[%6.1fs] %s\n" % (time.time() - t0, name))
+    sys.stderr.flush()
+
+
 def main(job_path, result_path):
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     result = {"ok": False, "sheets": [], "engine_version": ""}
     proc = doc = desktop = None
     try:
+        t0 = time.time()
         proc, ctx, desktop = connect(job)
+        stage("started", t0)
         result["engine_version"] = engine_version(ctx)
         doc = desktop.loadComponentFromURL(file_url(job["input"]), "_blank", 0, (
             pv("Hidden", True), pv("MacroExecutionMode", 0), pv("UpdateDocMode", 0),
@@ -349,14 +366,17 @@ def main(job_path, result_path):
                     if n != target:
                         sheets.getByName(n).IsVisible = False
                 apply_plan(doc, sheet, idx, spec["plan"])
+                stage("applied %d" % i, t0)
                 out = out_dir / ("sheet_%03d.pdf" % i)
                 export_pdf(doc, out)
+                stage("exported %d" % i, t0)
                 if out.exists() and out.stat().st_size > 0:
                     r["pdf"] = str(out)
                 else:
                     r["error"] = "nothing_to_print"
                 if job.get("collect_text", True):
                     r["texts"], r["sampled"] = collect_texts(sheet, job.get("max_text_cells", 30000))
+                    stage("collected %d" % i, t0)
             except Exception as exc:  # per-sheet failure must not stop other sheets
                 r["error"] = "sheet_export_failed"
                 sys.stderr.write("sheet %d: %s\n" % (i, type(exc).__name__))

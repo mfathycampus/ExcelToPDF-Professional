@@ -16,7 +16,7 @@ from . import tempstore
 from .appendix import APPENDIX_COL_WIDTHS, build_appendix
 from .engines import Cancelled, Engine, EngineError, get_engine
 from .inspector import inspect_workbook
-from .layout import alternative_plan, plan_sheet
+from .layout import PAPER_PT, alternative_plan, plan_sheet
 from .models import (ConversionReport, FinalStatus, Issue, JobOptions, LayoutMode, Severity,
                      SheetInfo, SheetPlan, SheetVerification, WorkbookInfo)
 from .validation import chars_below, verify_sheet_pdf
@@ -56,6 +56,39 @@ class _SheetOutcome:
     issues: list[Issue] = field(default_factory=list)
     retry_reason: str | None = None
     create: dict | None = None        # engine instruction to create this sheet (appendix)
+
+
+def fit_pages_to_paper(pdf: Path, paper: str) -> tuple[Path | None, int]:
+    """Re-lay every page on the requested paper (vector, text layer kept), scaled to fit and
+    centred horizontally. Used when the Windows printer driver ignored the paper size."""
+    tw, th = PAPER_PT[paper]
+    out_path = pdf.with_name(pdf.stem + "_fitted.pdf")
+    shrink = 1.0
+    with pymupdf.open(pdf) as src, pymupdf.open() as out:
+        for pno in range(src.page_count):
+            w, h = src[pno].rect.width, src[pno].rect.height
+            pw, ph = (max(tw, th), min(tw, th)) if w > h else (min(tw, th), max(tw, th))
+            s = min(pw / w, ph / h)
+            shrink = min(shrink, s)
+            page = out.new_page(width=pw, height=ph)
+            x0 = (pw - w * s) / 2
+            page.show_pdf_page(pymupdf.Rect(x0, 0, x0 + w * s, h * s), src, pno)
+        if out.page_count == 0:
+            return None, 0
+        out.save(out_path, garbage=3, deflate=True)
+    return out_path, round((1 - min(shrink, 1.0)) * 100)
+
+
+def number_pages(doc) -> None:
+    """"n / N" centred in the bottom margin, only where that band is empty."""
+    total = doc.page_count
+    for i, page in enumerate(doc):
+        r = page.rect
+        band = pymupdf.Rect(r.x0, r.y1 - 32, r.x1, r.y1 - 4)
+        if page.get_text("text", clip=band).strip():
+            continue
+        page.insert_textbox(pymupdf.Rect(r.x0, r.y1 - 26, r.x1, r.y1 - 10), f"{i + 1} / {total}",
+                            fontsize=8, fontname="helv", color=(0.45, 0.45, 0.45), align=1)
 
 
 class Converter:
@@ -121,7 +154,7 @@ class Converter:
 
             progress("merging", 0.85)
             merged = job_dir / "output.pdf"
-            self._merge(outcomes, merged, src.stem, report)
+            self._merge(outcomes, merged, src.stem, report, page_numbers=opts.page_numbers)
             for o in outcomes:
                 report.issues.extend(o.issues)
                 if o.verification:
@@ -171,6 +204,12 @@ class Converter:
         for o in outcomes:
             r = by_name.get(o.info.name, {"error": "sheet_not_processed"})
             o.pdf = r.get("pdf")
+            if o.pdf and r.get("paper_mismatch") and o.plan.paper in PAPER_PT:
+                fitted, pct = fit_pages_to_paper(Path(o.pdf), o.plan.paper)
+                if fitted is not None:
+                    o.pdf = str(fitted)
+                    r["paper_fitted"] = pct
+                    r.pop("paper_mismatch", None)
             o._engine_sheet = r  # type: ignore[attr-defined]
 
     def _verify(self, o: _SheetOutcome, opts: JobOptions, attempt: int = 1) -> None:
@@ -195,6 +234,8 @@ class Converter:
                              {"count": len(v.rtl_unverified), "cells": v.rtl_unverified[:20]}))
         if v.hash_cells:
             iss.append(Issue("cell_overflow_hash", Severity.ERROR, name, {"count": v.hash_cells}))
+        if r.get("paper_fitted") is not None:
+            iss.append(Issue("paper_fitted", Severity.INFO, name, {"paper": o.plan.paper, "pct": r["paper_fitted"]}))
         if r.get("paper_mismatch"):
             w, h = r["paper_mismatch"]
             iss.append(Issue("paper_changed_by_printer", Severity.WARNING, name,
@@ -236,14 +277,14 @@ class Converter:
                 detail = {"parts": o.plan.expected_pages_across}
             elif note == "overflow_text_wrapped":
                 detail = {"count": o.plan.wrapped_cells}
-            elif note == "columns_widened":
+            elif note in ("columns_widened", "columns_resized"):
                 detail = {"count": len(o.plan.col_widths)}
             elif note == "long_text_to_appendix":
                 detail = {"count": len(o.plan.long_cells)}
             iss.append(Issue(note, sev, name, detail))
 
     def _merge(self, outcomes: list[_SheetOutcome], merged: Path, title: str,
-               report: ConversionReport) -> None:
+               report: ConversionReport, page_numbers: bool = True) -> None:
         out = pymupdf.open()
         toc = []
         for o in outcomes:
@@ -261,6 +302,8 @@ class Converter:
             out.close()
             return
         out.set_toc(toc)
+        if page_numbers and out.page_count > 1:
+            number_pages(out)
         out.set_metadata({"title": title, "creator": "Excel to PDF Professional",
                           "producer": f"x2p + {report.engine_version or report.engine}"})
         out.save(merged, garbage=3, deflate=True)

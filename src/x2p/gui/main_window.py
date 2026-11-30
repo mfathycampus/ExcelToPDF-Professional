@@ -164,6 +164,8 @@ class MainWindow(QMainWindow):
         self.min_font = QDoubleSpinBox(minimum=4, maximum=14, singleStep=0.5, value=8.0)
         self.hidden_chk = QCheckBox()
         self.a3_chk = QCheckBox()
+        self.pagenum_chk = QCheckBox()
+        self.pagenum_chk.setChecked(self.settings.value("page_numbers", "true") != "false")
         self.long_combo = QComboBox()
         self.lbl_long = QLabel()
         self.lbl_engine, self.lbl_paper, self.lbl_mode, self.lbl_min = QLabel(), QLabel(), QLabel(), QLabel()
@@ -174,11 +176,13 @@ class MainWindow(QMainWindow):
         form.addRow(self.lbl_long, self.long_combo)
         form.addRow(self.hidden_chk)
         form.addRow(self.a3_chk)
+        form.addRow(self.pagenum_chk)
         for w in (self.engine_combo, self.paper_combo, self.mode_combo, self.long_combo):
             w.currentIndexChanged.connect(lambda *_: self._invalidate())
         self.min_font.valueChanged.connect(lambda *_: self._invalidate())
         self.hidden_chk.toggled.connect(self._on_hidden_toggled)
         self.a3_chk.toggled.connect(lambda *_: self._invalidate())
+        self.pagenum_chk.toggled.connect(self._on_pagenum_toggled)
         sv.addWidget(self.drop)
         sv.addWidget(self.file_label)
         sv.addWidget(self.sheets_box, 1)
@@ -292,6 +296,7 @@ class MainWindow(QMainWindow):
         self.lbl_paper.setText(t("paper"))
         self.lbl_mode.setText(t("mode"))
         self.lbl_min.setText(t("min_font"))
+        self.pagenum_chk.setText(t("page_numbers"))
         self.hidden_chk.setText(t("include_hidden"))
         self.a3_chk.setText(t("allow_a3"))
         for b, k in ((self.btn_prev, "prev"), (self.btn_next, "next"), (self.btn_zoom_in, "zoom_in"),
@@ -486,6 +491,10 @@ class MainWindow(QMainWindow):
             self.template.show_sheet(name, combo.currentIndex())
         self._invalidate()
 
+    def _on_pagenum_toggled(self, on):
+        self.settings.setValue("page_numbers", "true" if on else "false")
+        self._invalidate()
+
     def _on_hidden_toggled(self, on):
         if self.info:
             for i, s in enumerate(self.info.sheets):
@@ -512,12 +521,13 @@ class MainWindow(QMainWindow):
                           allow_larger_paper=self.a3_chk.isChecked(), min_font_pt=self.min_font.value(),
                           engine=self.engine_combo.currentData() or "auto",
                           long_text=self.long_combo.currentData() or "appendix", lang=self.tr_.lang,
+                          page_numbers=self.pagenum_chk.isChecked(),
                           templates={n: dict(v) for n, v in self.template.templates.items() if n in selected})
 
     def _options_key(self) -> str:
         o = self._options()
         return repr((o.sheets, sorted((k, v.value) for k, v in o.per_sheet_mode.items()), o.paper,
-                     o.allow_larger_paper, o.min_font_pt, o.engine, o.long_text, sorted(o.manual.items()),
+                     o.allow_larger_paper, o.min_font_pt, o.engine, o.long_text, sorted(o.manual.items()), o.page_numbers,
                      sorted((k, sorted(v.items())) for k, v in o.templates.items())))
 
     def preview(self):

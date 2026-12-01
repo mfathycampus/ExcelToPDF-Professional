@@ -6,3 +6,5 @@ tests/fixtures/generated/
 *.pdf
 build/
 tests/visual/
+.claude/
+release/

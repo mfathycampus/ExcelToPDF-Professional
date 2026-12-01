@@ -127,12 +127,16 @@ class MainWindow(QMainWindow):
         self.act_lang = QAction(self, triggered=self.toggle_language)
         self.act_engines = QAction(self, triggered=self.engine_help)
         self.act_update = QAction(self, triggered=lambda: self.updates.check(manual=True))
+        self.act_install = QAction(self, triggered=self.install_here)
         for a in (self.act_open, self.act_preview, self.act_export, self.act_cancel):
             tb.addAction(a)
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding,
                              spacer.sizePolicy().verticalPolicy().Preferred)
         tb.addWidget(spacer)
+        from .. import install as _inst
+        if _inst.running_app_dir() is not None and not _inst.is_installed_copy():
+            tb.addAction(self.act_install)      # running from an unzipped folder: offer to install
         tb.addAction(self.act_update)
         tb.addAction(self.act_engines)
         tb.addAction(self.act_lang)
@@ -281,6 +285,7 @@ class MainWindow(QMainWindow):
         self.act_cancel.setText(t("cancel"))
         self.act_lang.setText(t("language"))
         self.act_engines.setText(t("engines"))
+        self.act_install.setText(t("install_app"))
         self.act_update.setText(t("update_available_short", version=self.updates.info.version)
                                 if self.updates.info else t("check_updates"))
         self.drop.setText(t("drop_hint"))
@@ -462,6 +467,20 @@ class MainWindow(QMainWindow):
         if first is not None:
             self.sheet_tree.setCurrentItem(self.sheet_tree.topLevelItem(first))
         self._update_estimates()
+
+    def install_here(self):
+        from .. import install as inst
+        t = self.tr_
+        if QMessageBox.question(self, t("app_title"), t("install_q", path=str(inst.default_target()))) != QMessageBox.Yes:
+            return
+        try:
+            exe = inst.install()
+        except Exception:  # noqa: BLE001
+            QMessageBox.warning(self, t("app_title"), t("install_failed"))
+            return
+        if QMessageBox.question(self, t("app_title"), t("install_done")) == QMessageBox.Yes:
+            subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True)
+            self.close()
 
     # ------------------------------------------------------------------ remembered templates
     def _remember_templates(self):

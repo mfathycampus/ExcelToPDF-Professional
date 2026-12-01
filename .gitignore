@@ -5,7 +5,4 @@ __pycache__/
 tests/fixtures/generated/
 *.pdf
 build/
-
-# local tooling and release artifacts
-.claude/
-release/
+tests/visual/

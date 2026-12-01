@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .formats import FileCheck, UnsafeFileError, check_file
-from .metrics import display_chars, number_width_pt, text_em, wrapped_lines
+from .metrics import display_chars, longest_word_em, number_width_pt, text_em, wrapped_lines
 from .models import CellRect, Issue, PageSetupInfo, Severity, SheetInfo, WorkbookInfo
 
 PAPER_CODES = {1: "Letter", 5: "Legal", 8: "A3", 9: "A4", 11: "A5"}
@@ -68,7 +68,7 @@ def col_width_to_pt(width_chars: float, base_font_pt: float = 11.0) -> float:
 def _direction(v: str) -> str | None:
     """'ar' if the text contains Arabic letters, 'lat' if Latin letters only, else None."""
     lat = False
-    for ch in v:
+    for ch in v[:300]:
         o = ord(ch)
         if 0x0600 <= o <= 0x06FF or 0xFB50 <= o <= 0xFEFF:
             return "ar"
@@ -246,7 +246,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
                         cnt[r] = d
                 if al is None or not (al.wrap_text or al.shrink_to_fit):
                     # wrap is off: line breaks do not start new lines, the whole text is one line
-                    text_cells.append((r, c, text_em(v), fsz, max((text_em(t) for t in v.split()), default=0.0)))
+                    text_cells.append((r, c, text_em(v), fsz, longest_word_em(v)))
             elif cell.data_type != "f" and not isinstance(v, str):
                 value_cells.append((r, c, display_chars(v, cell.number_format), fsz))
             if cell.data_type == "f":

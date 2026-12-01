@@ -226,7 +226,9 @@ def _add_page_header(si: SheetInfo, plan: SheetPlan, opts: JobOptions) -> None:
         return
     import datetime as dt
     title = f"{opts.doc_title} — {si.name}" if opts.doc_title else si.name
-    plan.page_header = {"right": title[:120], "left": dt.date.today().isoformat()}
+    import os
+    date = os.environ.get("X2P_FIXED_DATE") or dt.date.today().isoformat()   # fixed in visual checks
+    plan.page_header = {"right": title[:120], "left": date}
 
 
 def column_groups(si: SheetInfo) -> list[tuple[int, int]]:

@@ -38,9 +38,29 @@ def _char_em(ch: str) -> float:
     return 0.6
 
 
+_EM: dict[str, float] = {"\r": 0.0, "\n": 0.0}
+LONG_TEXT = 4000      # beyond this the width is extrapolated from a sample (it overflows anyway)
+
+
 def text_em(s: str) -> float:
     """Width of a single-line text in em (multiply by the font size for points)."""
-    return sum(_char_em(ch) for ch in s if ch not in "\r\n")
+    if len(s) > LONG_TEXT:
+        head = s[:LONG_TEXT // 2] + s[-LONG_TEXT // 2:]
+        return text_em(head) * len(s) / len(head)
+    table = _EM
+    try:
+        return sum(map(table.__getitem__, s))
+    except KeyError:
+        for ch in set(s):
+            if ch not in table:
+                table[ch] = _char_em(ch)
+        return sum(map(table.__getitem__, s))
+
+
+def longest_word_em(s: str) -> float:
+    """Width of the longest word (by characters; close enough to the widest)."""
+    words = s.split() if len(s) <= LONG_TEXT else s[:LONG_TEXT].split()
+    return text_em(max(words, key=len)) if words else 0.0
 
 
 def text_width_pt(em: float, font_pt: float) -> float:

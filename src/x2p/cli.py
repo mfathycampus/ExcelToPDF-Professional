@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
                       help="write the PDF even if verification failed (marked as not verified)")
     p_cv.add_argument("--report", help="write the JSON report to this path")
     p_cv.add_argument("--no-page-numbers", action="store_true", help='do not add "n / N" page numbers')
+    p_cv.add_argument("--no-header", action="store_true", help="do not add the file/sheet/date page header")
     p_cv.add_argument("--long-text", default="appendix", choices=["appendix", "wrap"],
                       help="very long cell text: move to an appendix (default) or wrap in place")
 
@@ -101,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
     opts = JobOptions(sheets=a.sheets or None, include_hidden=a.include_hidden, mode=LayoutMode(a.mode),
                       paper=a.paper, allow_larger_paper=a.allow_a3, min_font_pt=a.min_font,
                       engine=a.engine, timeout_s=a.timeout, allow_failed_output=a.allow_failed,
-                      lang=a.lang, long_text=a.long_text, page_numbers=not a.no_page_numbers)
+                      lang=a.lang, long_text=a.long_text, page_numbers=not a.no_page_numbers,
+                      page_header=not a.no_header)
     try:
         rep = Converter().convert(src, out, opts, overwrite=a.overwrite,
                                   progress=lambda s, p: sys.stderr.write(f"[{int(p * 100):3d}%] {tr('state_' + s)}\n"))

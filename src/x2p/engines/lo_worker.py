@@ -60,11 +60,28 @@ def col_index(letters):
     return n
 
 
+def try_resolve(pipe):
+    local = uno.getComponentContext()
+    resolver = local.ServiceManager.createInstanceWithContext("com.sun.star.bridge.UnoUrlResolver", local)
+    try:
+        ctx = resolver.resolve("uno:pipe,name=%s;urp;StarOffice.ComponentContext" % pipe)
+    except Exception:
+        return None
+    return ctx
+
+
 def connect(job):
+    """Start LibreOffice, or reuse the warm instance the app keeps on job["pipe"]."""
+    pipe = job.get("pipe")
+    if pipe:
+        ctx = try_resolve(pipe)
+        if ctx is not None:
+            desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            return None, ctx, desktop
     profile = Path(job["profile_dir"])
     (profile / "user").mkdir(parents=True, exist_ok=True)
     (profile / "user" / "registrymodifications.xcu").write_text(REGISTRY, encoding="utf-8")
-    pipe = "x2p_" + uuid.uuid4().hex
+    pipe = pipe or "x2p_" + uuid.uuid4().hex
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.Popen([job["soffice"], "-env:UserInstallation=" + file_url(profile),
                              "--headless", "--invisible", "--nologo", "--nodefault", "--norestore",
@@ -107,6 +124,9 @@ def apply_plan(doc, sheet, idx, plan):
         sheet.getCellRangeByName(addr).setString(marker)
     for rng in plan.get("wrap_ranges") or []:
         sheet.getCellRangeByName(rng).IsTextWrapped = True
+    for rng_addr, side in plan.get("align_ranges") or []:
+        sheet.getCellRangeByName(rng_addr).HoriJustify = uno.Enum(
+            "com.sun.star.table.CellHoriJustify", "RIGHT" if side == "right" else "LEFT")
     hs = plan.get("header_style")
     if hs:
         rng = sheet.getCellRangeByName(hs["range"])
@@ -144,12 +164,28 @@ def apply_plan(doc, sheet, idx, plan):
     style.CenterHorizontally = bool(plan.get("center_horizontally"))
     if plan.get("print_gridlines"):
         style.PrintGrid = True
+    ph = plan.get("page_header")
+    if ph:
+        style.HeaderIsOn = True
+        for prop in ("RightPageHeaderContent", "LeftPageHeaderContent"):
+            hc = getattr(style, prop)
+            for part, key in ((hc.RightText, "right"), (hc.LeftText, "left"), (hc.CenterText, None)):
+                part.setString(ph.get(key, "") if key else "")
+                cur = part.createTextCursor()
+                cur.gotoStart(False)
+                cur.gotoEnd(True)
+                cur.CharHeight = 9
+                cur.CharHeightComplex = 9
+            setattr(style, prop, hc)
     if plan.get("print_headings"):
         style.PrintHeaders = True
     style.PrintDownFirst = plan.get("page_order") != "over"
     rows = sheet.getRows()
     for r in plan.get("row_breaks") or []:
         rows.getByIndex(int(r) - 1).IsStartOfNewPage = True
+    columns = sheet.getColumns()
+    for c in plan.get("col_breaks") or []:
+        columns.getByIndex(int(c) - 1).IsStartOfNewPage = True
     if plan.get("title_rows"):
         a, b = (int(x) for x in plan["title_rows"].split(":"))
         sheet.setTitleRows(CellRangeAddress(idx, 0, a - 1, 0, b - 1))
@@ -397,16 +433,20 @@ def main(job_path, result_path):
                 doc.close(True)
         except Exception:
             pass
-        try:
-            if desktop is not None:
-                desktop.terminate()
-        except Exception:
-            pass
+        keep = bool(job.get("keep_alive")) and result.get("ok")
         if proc is not None:
+            result["soffice_pid"] = proc.pid
+        if not keep:   # a warm instance stays up for the next job of this app session
             try:
-                proc.wait(15)
+                if desktop is not None:
+                    desktop.terminate()
             except Exception:
-                proc.kill()
+                pass
+            if proc is not None:
+                try:
+                    proc.wait(15)
+                except Exception:
+                    proc.kill()
         Path(result_path).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 

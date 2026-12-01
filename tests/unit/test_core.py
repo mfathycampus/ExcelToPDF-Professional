@@ -359,3 +359,38 @@ def test_fit_pages_to_paper_and_page_numbers(tmp_path):
         assert sizes == {9.7}                      # the measured font shrinks with the page
         number_pages(d)
         assert "2 / 3" in d[1].get_text()
+
+
+def _grouped_book(tmp_path):
+    """Wide sheet: merged captions in row 1 over groups of 3 columns, headers in row 2."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "grouped"
+    ws.cell(2, 1, "ID")
+    for g in range(10):
+        c0 = 2 + g * 3
+        ws.cell(1, c0, f"Quarter {g + 1}")
+        ws.merge_cells(start_row=1, start_column=c0, end_row=1, end_column=c0 + 2)
+        for k, name in enumerate(("Target", "Actual", "Variance")):
+            ws.cell(2, c0 + k, name)
+    for r in range(3, 63):
+        ws.cell(r, 1, r - 2)
+        for c in range(2, 32):
+            ws.cell(r, c, (r * c) % 997 + 0.5)
+    for c in range(2, 32):
+        ws.column_dimensions[ws.cell(2, c).column_letter].width = 16
+    p = tmp_path / "grouped.xlsx"
+    wb.save(p)
+    return p
+
+
+def test_split_never_cuts_a_column_group(tmp_path):
+    from x2p.layout import column_groups
+    si = inspect_workbook(_grouped_book(tmp_path)).sheets[0]
+    assert len(column_groups(si)) == 10
+    plan = plan_sheet(si, JobOptions())
+    assert plan.expected_pages_across > 1 and plan.col_breaks
+    assert "column_groups_kept" in plan.notes
+    starts = {2 + g * 3 for g in range(10)}
+    assert set(plan.col_breaks) <= starts                  # every break is at a group start

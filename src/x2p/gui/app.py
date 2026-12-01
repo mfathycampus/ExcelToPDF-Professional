@@ -19,6 +19,9 @@ def main() -> int:
     icon = Path(__file__).resolve().parents[1] / "resources" / "app.png"
     if icon.is_file():
         app.setWindowIcon(QIcon(str(icon)))
+    from ..engines import libreoffice
+    libreoffice.KEEP_WARM = True                       # fast second preview
+    app.aboutToQuit.connect(libreoffice.shutdown_warm)
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:

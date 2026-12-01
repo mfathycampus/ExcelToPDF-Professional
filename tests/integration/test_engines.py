@@ -183,3 +183,39 @@ def test_report_with_long_headers_stays_one_page_wide(engine, tmp_path):
                 for s in l["spans"] if "Percentage" in s["text"]]
         assert bold and bold[0]["flags"] & 16                         # header printed bold
         assert f"1 / {doc.page_count}" in first                       # page numbers
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_column_groups_stay_together(engine, tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
+    from test_core import _grouped_book
+    out = tmp_path / "g.pdf"
+    rep = Converter().convert(_grouped_book(tmp_path), out, JobOptions(engine=engine))
+    assert rep.status is not FinalStatus.FAILED, [i.to_dict() for i in rep.issues]
+    assert "column_groups_kept" in {i.code for i in rep.issues}
+    with pymupdf.open(out) as doc:
+        for page in doc:
+            words = page.get_text().split()
+            n = [words.count(w) for w in ("Target", "Actual", "Variance")]
+            assert n[0] == n[1] == n[2], (page.number, n)       # whole groups only
+
+
+@pytest.mark.skipif("libreoffice" not in ENGINES, reason="LibreOffice not installed")
+def test_warm_libreoffice_is_reused_and_shut_down(fixtures, tmp_path):
+    import subprocess
+    from x2p.engines import libreoffice
+    libreoffice.KEEP_WARM = True
+    try:
+        pids = []
+        for k in range(2):
+            rep = Converter().convert(fixtures["01_simple"], tmp_path / f"w{k}.pdf", JobOptions(engine="libreoffice"))
+            assert rep.status is not FinalStatus.FAILED
+            pids.append(libreoffice._WARM.pid)
+        assert pids[0] and pids[0] == pids[1]                  # the same LibreOffice served both
+    finally:
+        libreoffice.KEEP_WARM = False
+        libreoffice.shutdown_warm()
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pids[0]}"], capture_output=True, text=True).stdout
+    assert str(pids[0]) not in out

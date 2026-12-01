@@ -216,7 +216,73 @@ def plan_sheet(si: SheetInfo, opts: JobOptions) -> SheetPlan:
     if manual:
         _apply_manual_extras(si, plan, manual)
     _apply_template(si, plan, opts)
+    _keep_column_groups(s2, plan)
+    _add_page_header(si, plan, opts)
     return plan
+
+
+def _add_page_header(si: SheetInfo, plan: SheetPlan, opts: JobOptions) -> None:
+    if not opts.page_header or plan.keep_original or si.page_setup.has_header_footer:
+        return
+    import datetime as dt
+    title = f"{opts.doc_title} — {si.name}" if opts.doc_title else si.name
+    plan.page_header = {"right": title[:120], "left": dt.date.today().isoformat()}
+
+
+def column_groups(si: SheetInfo) -> list[tuple[int, int]]:
+    """Columns that belong together: a merged caption above them in the header area
+    (e.g. "Period" over "Start" and "End")."""
+    header = si.header_row_guess if si.header_confidence >= 0.6 else None
+    limit = header if header else 3
+    groups = sorted({(c0, c1) for r, c0, c1 in si.header_merges if r <= limit})
+    merged: list[list[int]] = []
+    for c0, c1 in groups:                      # overlapping captions form one larger group
+        if merged and c0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], c1)
+        else:
+            merged.append([c0, c1])
+    return [(a, b) for a, b in merged]
+
+
+def _keep_column_groups(si: SheetInfo, plan: SheetPlan) -> None:
+    """When a table is split across pages, choose the column breaks ourselves so that no
+    group of related columns is cut in two. A group wider than a page is left to the engine."""
+    groups = column_groups(si)
+    if not groups or plan.expected_pages_across <= 1 or not plan.scale or not si.visible_cols:
+        return
+    pw, _ph = printable_area(plan.paper, plan.orientation)
+    # Excel prints columns ~12 % wider than their nominal width (measured): leave that room,
+    # or the engine adds its own break inside a group
+    avail = pw / (plan.scale / 100) * 0.86
+    width = dict(zip(si.visible_cols, si.col_widths_pt))
+    key_cols = set()
+    if plan.title_cols:
+        a, _, b = plan.title_cols.partition(":")
+        key_cols = set(range(col_index(a), col_index(b or a) + 1))
+    key_w = sum(width.get(c, 0.0) for c in key_cols)
+    unit_of = {}
+    for c0, c1 in groups:
+        for c in range(c0, c1 + 1):
+            unit_of[c] = (c0, c1)
+    units, seen = [], set()
+    for c in si.visible_cols:
+        u = unit_of.get(c, (c, c))
+        if u not in seen:
+            seen.add(u)
+            units.append(u)
+    breaks, used, first_part = [], 0.0, True
+    for c0, c1 in units:
+        w = sum(width.get(c, 0.0) for c in range(c0, c1 + 1))
+        room = avail - (0.0 if first_part else key_w)
+        if used and used + w > room:
+            breaks.append(c0)
+            first_part = False
+            used = 0.0
+        used += w
+    if breaks:
+        plan.col_breaks = breaks
+        plan.expected_pages_across = max(plan.expected_pages_across, len(breaks) + 1)
+        plan.notes.append("column_groups_kept")
 
 
 def _finish_table(si: SheetInfo, plan: SheetPlan, opts: JobOptions, compact: bool) -> None:
@@ -236,6 +302,16 @@ def _finish_table(si: SheetInfo, plan: SheetPlan, opts: JobOptions, compact: boo
             plan.autofit_rows = plan.autofit_rows + [f"{header}:{header}"]
     if plan.expected_pages_across <= 1:
         plan.center_horizontally = True
+    # mixed Arabic/Latin text in one column is aligned right and left by the engines' "general"
+    # alignment; align the minority like the majority (text-only columns, working copy)
+    for c, (ar, lat, r0, r1) in sorted(si.text_dirs.items()):
+        total = ar + lat
+        if not ar or not lat or c in si.value_need_pt or c in si.formula_cols or c not in si.visible_cols:
+            continue
+        if max(ar, lat) / total >= 0.6:
+            plan.align_ranges.append((f"{col_letter(c)}{r0}:{col_letter(c)}{r1}", "right" if ar > lat else "left"))
+    if plan.align_ranges:
+        plan.notes.append("mixed_alignment_unified")
 
 
 def _apply_manual_extras(si: SheetInfo, plan: SheetPlan, manual: dict) -> None:

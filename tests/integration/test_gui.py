@@ -97,3 +97,34 @@ def test_template_panel_suggests_and_overrides(app, fixtures):
     tp.shape.setCurrentIndex(tp.modes.index(__import__("x2p.models", fromlist=["LayoutMode"]).LayoutMode.ONE_PAGE))
     assert w._options().per_sheet_mode[tp.sheet].value == "one_page" and not tp.rows.isEnabled()
     w.close()
+
+
+def test_template_is_remembered_for_the_same_kind_of_file(app, tmp_path):
+    import shutil
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
+    from test_core import _report_like
+    from x2p.gui.main_window import MainWindow
+    first = _report_like(tmp_path)
+    w = MainWindow()
+    w.settings.remove("file_templates")
+    w.show()
+    w.open_file(str(first))
+    _wait(app, lambda: not w.runner.busy and w.info is not None)
+    sig = w.info.sheets[0].header_signature
+    assert sig
+    w.template.cols.setText("A:B")
+    w.template.cols.editingFinished.emit()
+    w._remember_templates()                                   # what a successful export does
+    w.close()
+    nxt = tmp_path / "next_week.xlsx"                         # same columns, another file
+    shutil.copy(first, nxt)
+    w2 = MainWindow()
+    w2.show()
+    w2.open_file(str(nxt))
+    _wait(app, lambda: not w2.runner.busy and w2.info is not None)
+    assert w2.template.templates[w2.info.sheets[0].name]["title_cols"] == "A:B"
+    assert w2._options().templates[w2.info.sheets[0].name]["title_cols"] == "A:B"
+    w2.settings.remove("file_templates")
+    w2.close()

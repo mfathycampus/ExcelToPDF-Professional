@@ -122,6 +122,7 @@ def verify_sheet_pdf(pdf_path: str, engine_sheet: dict, si: SheetInfo | None, pl
     with pymupdf.open(pdf_path) as doc:
         v.pages = doc.page_count
         papers = set()
+        own_header = {str(t).strip() for t in (plan.page_header or {}).values() if str(t).strip()}
         top_band = plan.margins_mm[0] * MM * 0.9
         bottom_band = plan.margins_mm[1] * MM * 0.9
         for pno, page in enumerate(doc):
@@ -139,6 +140,9 @@ def verify_sheet_pdf(pdf_path: str, engine_sheet: dict, si: SheetInfo | None, pl
             d = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)
             for block in d.get("blocks", []):
                 for line in block.get("lines", []):
+                    line_text = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
+                    if line_text and line_text in own_header:
+                        continue  # our page header: LibreOffice draws it inside the body area
                     for span in line.get("spans", []):
                         t = span.get("text", "").strip()
                         if not t:

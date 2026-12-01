@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -114,6 +114,8 @@ class Converter:
                 report.issues.append(Issue("no_sheets_to_export", Severity.ERROR))
                 return self._finish(report, t0, src, before)
 
+            if not opts.doc_title:
+                opts = replace(opts, doc_title=src.stem)
             engine = self._engine or get_engine(opts.engine)
             report.engine = engine.name
             outcomes = [_SheetOutcome(s, plan_sheet(s, opts)) for s in chosen]

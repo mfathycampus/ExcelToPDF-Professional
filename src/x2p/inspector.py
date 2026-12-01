@@ -65,6 +65,18 @@ def col_width_to_pt(width_chars: float, base_font_pt: float = 11.0) -> float:
     return px * 0.75
 
 
+def _direction(v: str) -> str | None:
+    """'ar' if the text contains Arabic letters, 'lat' if Latin letters only, else None."""
+    lat = False
+    for ch in v:
+        o = ord(ch)
+        if 0x0600 <= o <= 0x06FF or 0xFB50 <= o <= 0xFEFF:
+            return "ar"
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z"):
+            lat = True
+    return "lat" if lat else None
+
+
 def _frozen_titles(ws) -> tuple[str | None, str | None]:
     """Frozen panes are the author's statement of which rows/columns must stay visible."""
     from openpyxl.utils.cell import coordinate_from_string, get_column_letter
@@ -213,6 +225,7 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
         grid: dict[tuple[int, int], object] = {}
         bold_rows: set[int] = set()
         styled_rows: set[int] = set()   # rows with bold, fill or a bottom border (formatted headers)
+        dir_counts: dict[int, dict[int, str]] = {}   # col -> {row: "ar"|"lat"} for general-aligned text
         rect: CellRect | None = None
         sizes: Counter = Counter()
         text_cells: list[tuple[int, int, int, float, int]] = []  # r, c, chars, font pt, longest token
@@ -226,6 +239,11 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
             sizes[fsz] += 1
             if isinstance(v, str) and cell.data_type != "f":
                 al = cell.alignment
+                if al is None or al.horizontal in (None, "general"):
+                    d = _direction(v)
+                    if d:
+                        cnt = dir_counts.setdefault(c, {})
+                        cnt[r] = d
                 if al is None or not (al.wrap_text or al.shrink_to_fit):
                     # wrap is off: line breaks do not start new lines, the whole text is one line
                     text_cells.append((r, c, text_em(v), fsz, max((text_em(t) for t in v.split()), default=0.0)))
@@ -335,6 +353,8 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
                     merged.update((rr, cc) for rr in range(mr.min_row, mr.max_row + 1)
                                   for cc in range(mr.min_col, mr.max_col + 1))
                 si.merged_cols.update(range(mr.min_col, mr.max_col + 1))
+                if mr.min_row <= GRID_ROWS and mr.max_col > mr.min_col:
+                    si.header_merges.append((mr.min_row, mr.min_col, mr.max_col))
             si.wb_font_pt = base_font
             si.visible_cols = [c for c in range(lrect.min_col, lrect.max_col + 1) if c not in col_hidden]
 
@@ -360,6 +380,18 @@ def _inspect_ooxml(fc: FileCheck) -> WorkbookInfo:
             (si.header_row_guess, si.header_confidence,
              si.key_col_guess, si.key_confidence) = _guess_header_and_key(grid, rect, bold_rows)
             si.header_styled = si.header_row_guess in styled_rows if si.header_row_guess else True
+            if si.header_row_guess and si.header_confidence >= 0.6:
+                import hashlib
+                caps = [str(grid.get((si.header_row_guess, c), "") or "").strip()
+                        for c in range(rect.min_col, rect.max_col + 1)]
+                if sum(1 for x in caps if x) >= 2:
+                    si.header_signature = hashlib.sha1("\x1f".join(caps).encode("utf-8")).hexdigest()[:16]
+            hdr = si.header_row_guess if si.header_confidence >= 0.6 else None
+            for c, rows in dir_counts.items():
+                vals = [d for r, d in rows.items() if r != hdr and r not in set(si.hidden_row_numbers)]
+                data_rows = [r for r in rows if r != hdr]
+                if vals and data_rows:
+                    si.text_dirs[c] = (vals.count("ar"), vals.count("lat"), min(data_rows), max(data_rows))
         if si.long_texts:  # context for the appendix: column captions and record keys
             hr = si.header_row_guess or (rect.min_row if rect else 1)
             for c in {c for _, c in si.long_texts}:

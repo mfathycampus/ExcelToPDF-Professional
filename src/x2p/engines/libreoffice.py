@@ -73,7 +73,13 @@ class LibreOfficeEngine(Engine):
     def run(self, job, workdir, **kw):
         """A fresh LibreOffice profile costs ~30 s to create, so profiles are cached and reused
         (never the user's own profile; the worker rewrites the safety settings every run).
-        A slot is locked for the job: concurrent jobs take another slot or a per-job profile."""
+        A slot is locked for the job: concurrent jobs take another slot or a per-job profile.
+        In the desktop app (KEEP_WARM) LibreOffice itself stays running between jobs."""
+        if KEEP_WARM and _WARM.lock.acquire(blocking=False):
+            try:
+                return _WARM.run(self, job, workdir, **kw)
+            finally:
+                _WARM.lock.release()
         slot = _ProfileSlot.acquire()
         self._profile = slot.path if slot else None
         try:
@@ -85,6 +91,60 @@ class LibreOfficeEngine(Engine):
 
     def _command(self, job_path: Path, result_path: Path) -> list[str]:
         return [str(self.python), str(WORKER), str(job_path), str(result_path)]
+
+
+KEEP_WARM = False   # set by the desktop app; the CLI starts and stops LibreOffice per job
+
+
+class _Warm:
+    """One LibreOffice instance kept alive for this app process (its profile slot stays locked)."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.slot: _ProfileSlot | None = None
+        self.pid: int | None = None
+
+    def run(self, engine, job, workdir, **kw):
+        if self.slot is None:
+            self.slot = _ProfileSlot.acquire()
+            if self.slot is None:
+                return Engine.run(engine, job, workdir, **kw)
+        engine._profile = self.slot.path
+        job = dict(job, pipe=f"x2p_warm_{os.getpid()}_{self.slot.path.name}", keep_alive=True)
+        try:
+            result = Engine.run(engine, job, workdir, **kw)
+        except BaseException:
+            self.stop()          # unknown state after a failure, timeout or cancel: start fresh
+            raise
+        finally:
+            engine._profile = None
+        self.pid = result.get("soffice_pid") or self.pid
+        if self.pid:
+            (self.slot.path.parent / f"{self.slot.path.name}.pid").write_text(str(self.pid), encoding="ascii")
+        return result
+
+    def stop(self):
+        if self.pid:
+            from .base import kill_tree
+            kill_tree(self.pid)
+            self.pid = None
+        if self.slot is not None:
+            try:
+                (self.slot.path.parent / f"{self.slot.path.name}.pid").unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.slot.release()
+            self.slot = None
+
+
+_WARM = _Warm()
+
+
+def shutdown_warm() -> None:
+    """Called when the app quits."""
+    with _WARM.lock:
+        _WARM.stop()
 
 
 class _ProfileSlot:
@@ -118,6 +178,7 @@ class _ProfileSlot:
             except OSError:
                 h.close()
                 continue
+            _kill_orphan(base / f"slot{i}.pid")   # a warm LibreOffice left by a crashed app
             return cls(base / f"slot{i}", h)   # the OS drops the lock if this process dies
         return None
 
@@ -131,3 +192,13 @@ class _ProfileSlot:
             pass
         finally:
             self._h.close()
+
+
+def _kill_orphan(pid_file: Path) -> None:
+    try:
+        pid = int(pid_file.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return
+    from .base import kill_tree
+    kill_tree(pid)
+    pid_file.unlink(missing_ok=True)

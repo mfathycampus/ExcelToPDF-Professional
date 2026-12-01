@@ -7,6 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 os.environ["X2P_NO_UPDATE_CHECK"] = "1"   # tests never call GitHub on their own
+os.environ["X2P_SETTINGS_APP"] = "ExcelToPdfProfessional-tests"   # never touch the user's settings
 
 
 @pytest.fixture(scope="session")

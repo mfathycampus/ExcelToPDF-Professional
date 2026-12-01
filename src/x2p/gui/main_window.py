@@ -2,6 +2,7 @@
 the verification report below. Arabic (RTL) and English (LTR)."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -60,7 +61,7 @@ class DropZone(QLabel):
 class MainWindow(QMainWindow):
     def __init__(self, lang: str = "ar"):
         super().__init__()
-        self.settings = QSettings("x2p", "ExcelToPdfProfessional")
+        self.settings = QSettings("x2p", os.environ.get("X2P_SETTINGS_APP", "ExcelToPdfProfessional"))
         self.tr_ = Translator(self.settings.value("lang", lang))
         self.runner = JobRunner(self)
         self.runner.progress.connect(self._on_progress)
@@ -165,6 +166,8 @@ class MainWindow(QMainWindow):
         self.hidden_chk = QCheckBox()
         self.a3_chk = QCheckBox()
         self.pagenum_chk = QCheckBox()
+        self.header_chk = QCheckBox()
+        self.header_chk.setChecked(self.settings.value("page_header", "true") != "false")
         self.pagenum_chk.setChecked(self.settings.value("page_numbers", "true") != "false")
         self.long_combo = QComboBox()
         self.lbl_long = QLabel()
@@ -177,12 +180,15 @@ class MainWindow(QMainWindow):
         form.addRow(self.hidden_chk)
         form.addRow(self.a3_chk)
         form.addRow(self.pagenum_chk)
+        form.addRow(self.header_chk)
         for w in (self.engine_combo, self.paper_combo, self.mode_combo, self.long_combo):
             w.currentIndexChanged.connect(lambda *_: self._invalidate())
         self.min_font.valueChanged.connect(lambda *_: self._invalidate())
         self.hidden_chk.toggled.connect(self._on_hidden_toggled)
         self.a3_chk.toggled.connect(lambda *_: self._invalidate())
         self.pagenum_chk.toggled.connect(self._on_pagenum_toggled)
+        self.header_chk.toggled.connect(lambda on: (self.settings.setValue("page_header", "true" if on else "false"),
+                                                    self._invalidate()))
         sv.addWidget(self.drop)
         sv.addWidget(self.file_label)
         sv.addWidget(self.sheets_box, 1)
@@ -297,6 +303,7 @@ class MainWindow(QMainWindow):
         self.lbl_mode.setText(t("mode"))
         self.lbl_min.setText(t("min_font"))
         self.pagenum_chk.setText(t("page_numbers"))
+        self.header_chk.setText(t("page_header_opt"))
         self.hidden_chk.setText(t("include_hidden"))
         self.a3_chk.setText(t("allow_a3"))
         for b, k in ((self.btn_prev, "prev"), (self.btn_next, "next"), (self.btn_zoom_in, "zoom_in"),
@@ -450,10 +457,57 @@ class MainWindow(QMainWindow):
             self.sheet_tree.setItemWidget(it, 2, combo)
         self.sheet_tree.blockSignals(False)
         self.sheet_tree.resizeColumnToContents(1)
+        self._restore_templates()
         first = next((i for i, s in enumerate(self.info.sheets) if not s.is_empty), None)
         if first is not None:
             self.sheet_tree.setCurrentItem(self.sheet_tree.topLevelItem(first))
         self._update_estimates()
+
+    # ------------------------------------------------------------------ remembered templates
+    def _remember_templates(self):
+        """After an export: remember each sheet's choices under its column captions, so the next
+        file of the same kind (e.g. next week's export) opens with the same template."""
+        if not self.info:
+            return
+        opts = self._options()
+        for s in self.info.sheets:
+            if not s.header_signature or s.name not in opts.sheets:
+                continue
+            mode = opts.per_sheet_mode.get(s.name, opts.mode)
+            entry = {"mode": mode.value, "template": self.template.templates.get(s.name, {}),
+                     "manual": self.manual.get(s.name) if mode == LayoutMode.MANUAL else None}
+            key = f"file_templates/{s.header_signature}"
+            if mode == LayoutMode.AUTO and not entry["template"]:
+                self.settings.remove(key)          # nothing chosen: keep suggesting
+            else:
+                self.settings.setValue(key, json.dumps(entry, ensure_ascii=False))
+
+    def _restore_templates(self):
+        restored = 0
+        for i, s in enumerate(self.info.sheets):
+            raw = self.settings.value(f"file_templates/{s.header_signature}") if s.header_signature else None
+            if not raw:
+                continue
+            try:
+                entry = json.loads(raw)
+                mode = LayoutMode(entry.get("mode", "auto"))
+            except (ValueError, TypeError):
+                continue
+            if entry.get("template"):
+                self.template.templates[s.name] = dict(entry["template"])
+            if mode == LayoutMode.MANUAL and entry.get("manual"):
+                m = dict(entry["manual"])
+                if isinstance(m.get("margins_mm"), list):
+                    m["margins_mm"] = tuple(m["margins_mm"])
+                self.manual[s.name] = m
+            combo = self.sheet_tree.itemWidget(self.sheet_tree.topLevelItem(i), 2)
+            if combo is not None and mode in SHEET_MODES:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(SHEET_MODES.index(mode))
+                combo.blockSignals(False)
+            restored += 1
+        if restored:
+            self.statusBar().showMessage(self.tr_("template_restored", count=restored), 8000)
 
     def _select_sheet(self, item):
         if item is None or not self.info:
@@ -521,13 +575,14 @@ class MainWindow(QMainWindow):
                           allow_larger_paper=self.a3_chk.isChecked(), min_font_pt=self.min_font.value(),
                           engine=self.engine_combo.currentData() or "auto",
                           long_text=self.long_combo.currentData() or "appendix", lang=self.tr_.lang,
-                          page_numbers=self.pagenum_chk.isChecked(),
+                          page_numbers=self.pagenum_chk.isChecked(), page_header=self.header_chk.isChecked(),
+                          doc_title=Path(self.path).stem if self.path else "",
                           templates={n: dict(v) for n, v in self.template.templates.items() if n in selected})
 
     def _options_key(self) -> str:
         o = self._options()
         return repr((o.sheets, sorted((k, v.value) for k, v in o.per_sheet_mode.items()), o.paper,
-                     o.allow_larger_paper, o.min_font_pt, o.engine, o.long_text, sorted(o.manual.items()), o.page_numbers,
+                     o.allow_larger_paper, o.min_font_pt, o.engine, o.long_text, sorted(o.manual.items()), o.page_numbers, o.page_header,
                      sorted((k, sorted(v.items())) for k, v in o.templates.items())))
 
     def preview(self):
@@ -571,6 +626,7 @@ class MainWindow(QMainWindow):
             return
         rep.output_pdf, rep.delivered = dest, True
         self.last_output = dest
+        self._remember_templates()
         self._fill_report()
         self._set_state("done")
 

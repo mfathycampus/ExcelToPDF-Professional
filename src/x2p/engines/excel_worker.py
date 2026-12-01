@@ -114,6 +114,8 @@ def apply_plan(xl, ws, plan):
     write_markers(ws, plan.get("endnotes") or [])
     for rng in plan.get("wrap_ranges") or []:
         ws.Range(rng).WrapText = True
+    for rng_addr, side in plan.get("align_ranges") or []:
+        ws.Range(rng_addr).HorizontalAlignment = -4152 if side == "right" else -4131
     hs = plan.get("header_style")
     if hs:
         rng = ws.Range(hs["range"])
@@ -125,6 +127,14 @@ def apply_plan(xl, ws, plan):
             rng.Interior.Color = 217 + 225 * 256 + 242 * 65536   # RGB(217, 225, 242)
     for block in plan.get("autofit_rows") or []:
         ws.Range(block).Rows.AutoFit()
+    # manual breaks BEFORE the page setup: ResetAllPageBreaks resets Zoom/FitToPages
+    breaks, col_breaks = plan.get("row_breaks") or [], plan.get("col_breaks") or []
+    if breaks or col_breaks:
+        ws.ResetAllPageBreaks()
+        for r in breaks:
+            ws.HPageBreaks.Add(Before=ws.Rows(int(r)))
+        for c in col_breaks:
+            ws.VPageBreaks.Add(Before=ws.Columns(int(c)))
     ps = ws.PageSetup
     try:
         xl.PrintCommunication = False
@@ -149,6 +159,12 @@ def apply_plan(xl, ws, plan):
         ps.CenterHorizontally = bool(plan.get("center_horizontally"))
         if plan.get("print_gridlines"):
             ps.PrintGridlines = True
+        ph = plan.get("page_header")
+        if ph:
+            def hf(t):   # "&9 " = 9 pt; the space keeps a leading digit out of the size code
+                return "&9 " + str(t).replace("&", "&&")
+            ps.RightHeader = hf(ph.get("right", ""))
+            ps.LeftHeader = hf(ph.get("left", ""))
         if plan.get("print_headings"):
             ps.PrintHeadings = True
         ps.Order = 2 if plan.get("page_order") == "over" else 1   # xlOverThenDown / xlDownThenOver
@@ -163,11 +179,6 @@ def apply_plan(xl, ws, plan):
             xl.PrintCommunication = True
         except Exception:
             pass
-    breaks = plan.get("row_breaks") or []
-    if breaks:
-        ws.ResetAllPageBreaks()
-        for r in breaks:
-            ws.HPageBreaks.Add(Before=ws.Rows(int(r)))
 
 
 def split_chunks(text, size):

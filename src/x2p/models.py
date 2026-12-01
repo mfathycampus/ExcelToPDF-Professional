@@ -114,7 +114,10 @@ class SheetInfo:
     frozen_cols: str | None = None                               # "A:B"
     formula_cols: set[int] = field(default_factory=set)          # columns holding formulas (width unknown)
     merged_cols: set[int] = field(default_factory=set)           # columns touched by merged ranges
+    header_merges: list[tuple[int, int, int]] = field(default_factory=list)  # (row, first col, last col) near the top
+    text_dirs: dict[int, tuple[int, int, int, int]] = field(default_factory=dict)  # col -> (arabic, latin, first row, last row)
     header_styled: bool = True                                   # header row already bold/filled/underlined
+    header_signature: str | None = None                          # hash of the column captions (file "type")
     has_borders: bool = False                                    # any cell border in the first rows
     wb_font_pt: float = 11.0                                     # workbook default font (column width unit)
     text_cells: list[tuple[int, int, int, float, int]] = field(default_factory=list)  # unwrapped text: r, c, width em, pt, longest word em
@@ -155,7 +158,7 @@ class WorkbookInfo:
         for s in d["sheets"]:  # keep reports small
             for k in ("col_widths_pt", "row_heights_pt", "hidden_row_numbers", "overflow", "long_texts",
                       "header_texts", "key_texts", "text_cells", "value_need_pt", "visible_cols", "widened_cols",
-                      "formula_cols", "merged_cols"):
+                      "formula_cols", "merged_cols", "header_merges", "text_dirs"):
                 s.pop(k, None)
         return d
 
@@ -184,6 +187,9 @@ class SheetPlan:
     wrapped_cells: int = 0
     print_gridlines: bool = False        # sheet has no borders: print gridlines so rows can be followed
     row_breaks: list[int] = field(default_factory=list)  # manual page break before these rows
+    col_breaks: list[int] = field(default_factory=list)  # manual page break before these columns
+    align_ranges: list[tuple[str, str]] = field(default_factory=list)  # (range, "right"|"left") mixed-direction columns
+    page_header: dict | None = None      # {"right": "file — sheet", "left": "date"} drawn by the engine
     page_order: str = "down"             # "over": across then down (parts of the same rows are consecutive)
     print_headings: bool = False         # print row numbers / column letters (no repeated key column)
     header_style: dict | None = None     # {"range": "A1:F1"}: bold + shading + centred + wrapped (unformatted headers)
@@ -216,6 +222,8 @@ class JobOptions:
     allow_failed_output: bool = False    # deliver even if verification failed (explicit)
     wrap_overflow: bool = True           # wrap text that would be clipped (working copy only, reported)
     templates: dict[str, dict] = field(default_factory=dict)  # sheet -> {title_rows, title_cols, page_order, row_numbers}
+    page_header: bool = True             # file/sheet name and date at the top of pages without a header
+    doc_title: str = ""                  # source file name (set by the converter) for the page header
     page_numbers: bool = True            # "n / N" in the bottom margin of the merged PDF
     style_header: bool = True            # bold + shade unformatted header rows (working copy)
     gridlines: bool = True               # print gridlines for borderless tables (auto/manual)
